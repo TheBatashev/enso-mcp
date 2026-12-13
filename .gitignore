@@ -1,0 +1,7 @@
+.env
+.env.*
+.enso/
+mcp-token
+*.log
+node_modules/
+.DS_Store
