@@ -25,7 +25,7 @@ test('legacy handshake, notifications, ping, discovery and unknown calls stay lo
   assert.equal(await handle({ jsonrpc: '2.0', method: 'notifications/initialized' }), undefined);
   assert.deepEqual((await handle(message('ping'))).result, {});
   const list = (await handle(message('tools/list'))).result.tools;
-  assert.equal(list.length, 11);
+  assert.equal(list.length, 23);
   assert.equal(new Set(list.map(t => t.name)).size, list.length);
   assert.equal((await handle(message('unknown'))).error.code, -32601);
   assert.equal((await handle(send('unknown', {}))).error.code, -32602);
@@ -43,9 +43,19 @@ test('modern per-request metadata and version negotiation', async () => {
   assert.equal((await handle(message('tools/list', { _meta: { [version]: '2099-01-01' } }))).error.code, -32022);
 });
 
-test('all eleven tool contracts validate locally before one fixed HTTPS POST per allowed call', async () => {
+test('every tool contract validates locally before one fixed HTTPS POST per allowed call', async () => {
   const id = '01234567-89ab-4def-8123-0123456789ab';
   const valid = {
+    enso_access: {}, enso_results: {}, enso_setup: {}, enso_operations: {}, enso_catalog: {},
+    enso_set_tasks: { rev: 1, consent: true, features: {
+      consult: true, sell: true, objections: true, leads: true, crm: false, calendar: false,
+      stock: true, orders: false, handoff: true, followup: false
+    } },
+    enso_preview_catalog: { rev: 1, rows: [{ sku: 'M', name: 'Mug', price: '17.90', currency: 'USD', quantity: 3 }] },
+    enso_apply_catalog: { rev: 1, preview: id, consent: true },
+    enso_study: { rev: 1, consent: true }, enso_suggest_checks: { rev: 1, consent: true },
+    enso_review_check: { rev: 1, id, consent: true },
+    enso_try_sale: { rev: 1, questions: ['Price?', 'Something cheaper?'], consent: true },
     enso_stats: {}, enso_signals: {}, enso_checks: {}, enso_profile: {}, enso_documents: {},
     enso_search: { question: 'Сколько?' }, enso_ask: { question: 'Price?' },
     enso_set_profile: { rev: 1, business: 'B', goal: 'G', tone: 'T', handoff: 'H' },
@@ -55,7 +65,9 @@ test('all eleven tool contracts validate locally before one fixed HTTPS POST per
   const calls = [];
   const handle = protocol({ credentials, request: async (url, options) => {
     calls.push({ url, options });
-    return Response.json({ result: { ok: true } });
+    const name = JSON.parse(options.body).tool;
+    const turn = { status: 'answer', reply: 'Yes' };
+    return Response.json({ result: name === 'enso_ask' ? turn : name === 'enso_try_sale' ? { turns: [turn] } : { ok: true } });
   } });
   await handle(init);
   for (const spec of tools) {
@@ -64,7 +76,10 @@ test('all eleven tool contracts validate locally before one fixed HTTPS POST per
     assert.ok(!validArguments(spec, { ...args, tenant: 'someone' }));
     if (!spec.annotations.readOnlyHint) assert.match(spec.description, /operator approval/);
     const res = await handle(send(spec.name, args));
-    assert.deepEqual(JSON.parse(res.result.content[0].text), { ok: true });
+    assert.equal(res.result.isError, false);
+    const turn = { status: 'answer', reply: 'Yes' };
+    assert.deepEqual(JSON.parse(res.result.content[0].text), spec.name === 'enso_ask' ? turn
+      : spec.name === 'enso_try_sale' ? { turns: [turn] } : { ok: true });
     const { url, options } = calls.at(-1);
     assert.equal(url, 'https://enso.batashev.com/app/assistant');
     assert.equal(options.redirect, 'error');
@@ -75,12 +90,30 @@ test('all eleven tool contracts validate locally before one fixed HTTPS POST per
   }
   assert.equal(validArguments(tools.find(t => t.name === 'enso_save_document'), { ...valid.enso_save_document, id }), true);
   for (const [name, params] of [
+    ['enso_try_sale', { rev: 1, consent: true, questions: ['x', token] }],
+    ['enso_apply_catalog', { rev: 1, consent: false, preview: id }],
+    ['enso_set_tasks', { ...valid.enso_set_tasks, features: { ...valid.enso_set_tasks.features, auto: true } }],
+    ['enso_catalog', { offset: 500 }], ['enso_study', { rev: 2 }],
+    ...[{ price: 17 }, { price: '1e2' }, { quantity: -1 }, { description: token }, { url: 'https://example.org' }]
+      .map(change => ['enso_preview_catalog', { rev: 1, rows: [{ ...valid.enso_preview_catalog.rows[0], ...change }] }]),
     ['enso_search', { question: 'Q'.repeat(601) }], ['enso_search', { question: token }],
     ['enso_save_document', { ...valid.enso_save_document, rev: 0 }],
     ['enso_run_check', { rev: 1, id: 'no' }], ['enso_stats', { url: 'ignored' }],
     ['enso_ask', null], ['enso_ask', {}], ['enso_profile', []]
   ]) assert.equal((await handle(send(name, params))).result.isError, true);
-  assert.equal(calls.length, 11);
+  assert.equal(calls.length, tools.length);
+});
+
+test('unconfirmed responses are MCP tool errors even on HTTP 200 and do not expose a plausible draft', async () => {
+  for (const value of [{ status: 'unverified', reply: '1499' }, { status: 'unavailable' }, {}, null, { status: 'answer' }]) {
+    for (const name of ['enso_ask', 'enso_try_sale']) {
+      const result = name === 'enso_ask' ? value : { turns: [{ status: 'answer', reply: '1499' }, value] };
+      const args = name === 'enso_ask' ? { question: 'Price?' } : { questions: ['Price?', 'Anything else?'], rev: 1, consent: true };
+      const r = await invoke(name, args, { request: async () => Response.json({ result }), credentials });
+      assert.equal(r.isError, true);
+      assert(!r.content[0].text.includes('1499'));
+    }
+  }
 });
 
 test('timeouts, redirects, errors, oversized and malformed successes stay private with no retries', async () => {

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -22,8 +22,12 @@ export function getToken(env = process.env, home = homedir()) {
     if (!valid(env.ENSO_MCP_TOKEN)) throw Error('Invalid environment token');
     return env.ENSO_MCP_TOKEN;
   }
+  return readLocal(home, 'mcp-token');
+}
+
+function readLocal(home, name) {
   const folder = join(home, '.enso');
-  const file = join(folder, 'mcp-token');
+  const file = join(folder, name);
   checkEntry(folder, true);
   checkEntry(file, false);
   const token = readFileSync(file, 'utf8').trim();
@@ -42,11 +46,15 @@ function restrictWindowsAccess(path) {
 }
 
 export function saveToken(token, home = homedir()) {
+  writeLocal(token, home, 'mcp-token', true);
+}
+
+function writeLocal(token, home, name, replace) {
   if (!valid(token)) throw Error('Invalid token');
   const folder = join(home, '.enso');
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   checkEntry(folder, true);
-  const target = join(folder, 'mcp-token');
+  const target = join(folder, name);
   try { checkEntry(target, false); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   const temp = join(folder, '.' + randomUUID());
   const fd = openSync(temp, 'wx', 0o600);
@@ -56,11 +64,43 @@ export function saveToken(token, home = homedir()) {
       if (windows) restrictWindowsAccess(temp);
       writeFileSync(fd, token + '\n', 'utf8');
     } finally { closeSync(fd); }
-    renameSync(temp, target);
+    if (replace) renameSync(temp, target);
+    else {
+      linkSync(temp, target); // Atomic create-only, including under competing clients.
+      unlinkSync(temp);
+    }
   } catch (e) {
     try { unlinkSync(temp); } catch {}
     throw e;
   }
+}
+
+function vacant(home, name) {
+  try { readLocal(home, name); }
+  catch (e) { if (e.code === 'ENOENT') return true; throw e; }
+  return false;
+}
+
+export function pairFiles(home = homedir()) {
+  const pending = 'mcp-pending';
+  const active = 'mcp-token';
+  return {
+    ready: () => vacant(home, active) && vacant(home, pending),
+    stage: token => {
+      if (!vacant(home, active)) throw Error('Already configured');
+      writeLocal(token, home, pending, false);
+    },
+    read: () => readLocal(home, pending),
+    promote: token => {
+      if (readLocal(home, pending) !== token) throw Error('Pending key changed');
+      writeLocal(token, home, active, false);
+      if (readLocal(home, pending) === token) unlinkSync(join(home, '.enso', pending));
+    },
+    discard: () => {
+      readLocal(home, pending);
+      unlinkSync(join(home, '.enso', pending));
+    }
+  };
 }
 
 export async function hiddenInput(input = process.stdin, output = process.stderr) {

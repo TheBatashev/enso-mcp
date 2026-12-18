@@ -2,6 +2,7 @@
 .env.*
 .enso/
 mcp-token
+mcp-pending
 *.log
 node_modules/
 .DS_Store

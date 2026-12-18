@@ -1,0 +1,8 @@
+interface:
+  display_name: "Enso"
+  short_description: "Настройка ИИ-продавца, прайс и отчёт по заявкам"
+  brand_color: "#075F48"
+  default_prompt: "Используй $enso, проверь готовность продавца и предложи, как проверить его на моём прайсе."
+
+policy:
+  allow_implicit_invocation: true
